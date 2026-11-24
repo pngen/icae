@@ -267,6 +267,42 @@ func TestCompareReplayWithOriginal_Mismatch(t *testing.T) {
 	}
 }
 
+func TestCompareReplayWithOriginal_OffsettingEventDriftIsNotAMatch(t *testing.T) {
+	// Under this pricing 100 tokens cost 1.0 more than recorded and 300 tokens
+	// cost 1.0 less, so the execution totals agree while no event replays.
+	pricingModels := createTestPricingModels()
+	model := pricingModels["gpt-4:v1.0.0"]
+	model.Tiers = []models.PricingTier{
+		{MinQuantity: 0, MaxQuantity: 100, UnitCost: 0.04},
+		{MinQuantity: 100, MaxQuantity: -1, UnitCost: 0.02},
+	}
+	pricingModels["gpt-4:v1.0.0"] = model
+	engine := NewReplayEngine(pricingModels)
+
+	l := ledger.NewCostLedger()
+	now := time.Now().UTC()
+	small := createTestEvent("evt-001", now, "exec-001")
+	large := createTestEvent("evt-002", now.Add(time.Second), "exec-001")
+	large.Quantity = 300
+	large.TotalCost = 9.0
+	for _, event := range []models.CostEvent{small, large} {
+		if err := l.AddEvent(event); err != nil {
+			t.Fatalf("failed to add event: %v", err)
+		}
+	}
+
+	result := engine.CompareReplayWithOriginal("exec-001", l)
+	if result.Error != "" {
+		t.Fatalf("expected a structured result, got error %q", result.Error)
+	}
+	if math.Abs(result.Delta) > replayEpsilon {
+		t.Fatalf("test setup: expected offsetting drift, got delta %v", result.Delta)
+	}
+	if result.Status != "mismatch" || result.IsMatch() {
+		t.Fatalf("offsetting per-event drift must not be reported as a match, got %q", result.Status)
+	}
+}
+
 func TestCompareReplayWithOriginal_ConcurrentAppendUsesOneLedgerSnapshot(t *testing.T) {
 	engine := NewReplayEngine(createTestPricingModels())
 	l := ledger.NewCostLedger()

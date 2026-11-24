@@ -79,44 +79,50 @@ func (r *ReplayEngine) replayExecution(executionID string, l *ledger.CostLedger,
 		return 0, fmt.Errorf("%w: execution_id=%s", ErrNoEventsFound, executionID)
 	}
 
-	return r.replayEvents(events, verifyRecordedCost)
+	total, _, err := r.replayEvents(events, verifyRecordedCost)
+	return total, err
 }
 
 // replayEvents recomputes the cost of events that were already read from the
-// ledger, so a caller can price exactly the same events it summed.
-func (r *ReplayEngine) replayEvents(events []models.CostEvent, verifyRecordedCost bool) (float64, error) {
+// ledger, so a caller can price exactly the same events it summed. It also
+// reports whether every event's recalculated cost equals its recorded cost.
+func (r *ReplayEngine) replayEvents(events []models.CostEvent, verifyRecordedCost bool) (float64, bool, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	totalCost := 0.0
+	everyEventMatches := true
 
 	for _, event := range events {
 		// Validate that we have the correct pricing model
 		pricingModel, exists := r.PricingModels[event.PricingVersion]
 		if !exists {
-			return 0, fmt.Errorf("%w: %s", ErrUnknownPricingVersion, event.PricingVersion)
+			return 0, false, fmt.Errorf("%w: %s", ErrUnknownPricingVersion, event.PricingVersion)
 		}
 		if pricingModel.BaseUnit != event.BaseUnit {
-			return 0, fmt.Errorf("%w: event %s uses %q, pricing model %s uses %q",
+			return 0, false, fmt.Errorf("%w: event %s uses %q, pricing model %s uses %q",
 				ErrBaseUnitMismatch, event.EventID, event.BaseUnit, event.PricingVersion, pricingModel.BaseUnit)
 		}
 
 		// Recalculate cost using current pricing
 		calculatedCost, err := pricingModel.CalculateCost(event.Quantity)
 		if err != nil {
-			return 0, fmt.Errorf("failed to calculate cost for event %s: %w", event.EventID, err)
+			return 0, false, fmt.Errorf("failed to calculate cost for event %s: %w", event.EventID, err)
 		}
 
 		// Verify that the event's cost matches our calculation
-		if verifyRecordedCost && math.Abs(calculatedCost-event.TotalCost) > replayEpsilon {
-			return 0, fmt.Errorf("%w: event %s expected %.9f, calculated %.9f",
-				ErrCostMismatch, event.EventID, event.TotalCost, calculatedCost)
+		if math.Abs(calculatedCost-event.TotalCost) > replayEpsilon {
+			if verifyRecordedCost {
+				return 0, false, fmt.Errorf("%w: event %s expected %.9f, calculated %.9f",
+					ErrCostMismatch, event.EventID, event.TotalCost, calculatedCost)
+			}
+			everyEventMatches = false
 		}
 
 		totalCost += calculatedCost
 	}
 
-	return totalCost, nil
+	return totalCost, everyEventMatches, nil
 }
 
 // ReplayResult contains the outcome of a replay comparison.
@@ -167,7 +173,7 @@ func (r *ReplayEngine) CompareReplayWithOriginal(executionID string, originalLed
 	// Try to replay using current pricing. Replay the events already read above:
 	// reading the ledger again could include events appended in the meantime and
 	// report a delta between two different views of the execution.
-	replayedCost, err := r.replayEvents(originalEvents, false)
+	replayedCost, everyEventMatches, err := r.replayEvents(originalEvents, false)
 	if err != nil {
 		result.Status = "error"
 		result.Error = err.Error()
@@ -176,7 +182,9 @@ func (r *ReplayEngine) CompareReplayWithOriginal(executionID string, originalLed
 	result.ReplayedCost = replayedCost
 	result.Delta = replayedCost - originalCost
 
-	if math.Abs(result.Delta) < replayEpsilon {
+	// Costs are attributed per event. Drift in two events that happens to cancel
+	// in the execution total is still a replay that does not match the ledger.
+	if everyEventMatches && math.Abs(result.Delta) < replayEpsilon {
 		result.Status = "match"
 	} else {
 		result.Status = "mismatch"
