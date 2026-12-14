@@ -1,9 +1,11 @@
 package main
 
 import (
-	"fmt"
+//	"fmt"
 //	"os"
-	"time"
+//	"time"
+
+	"icae/decision"
 
 //	"icae/ledger"
 //	"icae/models"
@@ -85,10 +87,7 @@ func createSampleCostEvents() []models.CostEvent {
 }
 */
 func main() {
-	fmt.Println("icae layer running...")
-	for {
-        time.Sleep(time.Hour)
-    }
+	decision.Run()
 /*	fmt.Println("=== Inference Cost Attribution Engine (ICAE) Demo ===\n")
 
 	// 1. Create sample pricing models
